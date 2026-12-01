@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from datetime import timedelta
 
@@ -159,6 +160,52 @@ async def test_b2b_slot_credits_both_artists(engine):
         .where(LineupSlotRow.raw_text == "Ora Vance b2b Juno Hale"),
     )
     assert sorted(credited) == [("Juno Hale", True), ("Ora Vance", True)]
+
+
+class SnapshotDemoSource(DemoSource):
+    reads_every_stored_version = True
+
+
+async def drop_first_march_night(store: InMemoryPageStore) -> None:
+    march = await store.load_page("demo", MARCH_URL)
+    assert march is not None
+    demo_page = json.loads(march.text)
+    demo_page["events"] = demo_page["events"][1:]
+    demo_page["events"][0]["rooms"]["Main"].append("Nova Quist")
+    next_day = march.fetched_at + timedelta(days=1)
+    later = replace(march, body=json.dumps(demo_page).encode(), fetched_at=next_day)
+    await store.save_page("demo", later)
+
+
+async def march_nights(engine: AsyncEngine) -> dict[str, list[str]]:
+    rows = await fetch_all(
+        engine,
+        select(EventRow.source_id, LineupSlotRow.raw_text)
+        .join(LineupSlotRow, LineupSlotRow.event_id == EventRow.id)
+        .where(EventRow.source_id.in_(["d1", "d2"]), LineupSlotRow.room == "Main")
+        .order_by(EventRow.source_id, LineupSlotRow.position),
+    )
+    nights: dict[str, list[str]] = {}
+    for source_id, raw_text in rows:
+        nights.setdefault(source_id, []).append(raw_text)
+    return nights
+
+
+async def test_latest_copy_only_misses_a_night_that_dropped_off(engine):
+    store = await crawl_demo_into_memory()
+    await drop_first_march_night(store)
+    await ingest_stored_pages(engine, DemoSource(), store)
+    assert set(await march_nights(engine)) == {"d2"}
+
+
+async def test_reading_every_version_keeps_a_night_that_dropped_off(engine):
+    store = await crawl_demo_into_memory()
+    await drop_first_march_night(store)
+    await ingest_stored_pages(engine, SnapshotDemoSource(), store)
+    assert await march_nights(engine) == {
+        "d1": ["Ora Vance", "Mirek Sol", "Tamsin Rook"],
+        "d2": ["Mirek Sol", "Dax Ferro", "Nova Quist"],
+    }
 
 
 async def test_changed_page_keeps_both_versions_and_replaces_the_lineup(engine):
