@@ -115,12 +115,17 @@ async def ingest_stored_pages(
     return summary
 
 
-def _parse_latest_versions(
+def reads_every_stored_version(source: Source) -> bool:
+    return bool(getattr(source, "reads_every_stored_version", False))
+
+
+def _parse_versions(
     source: Source, batch: list[StoredPageVersion], summary: IngestSummary, batch_log: FilteringBoundLogger
 ) -> list[PageWithEvents]:
+    every_version = reads_every_stored_version(source)
     parsed_pages = []
     for version in batch:
-        if not version.is_latest:
+        if not (version.is_latest or every_version):
             continue
         try:
             parsed = source.parse(version.page)
@@ -143,7 +148,7 @@ async def _write_batch(
     summary: IngestSummary,
     batch_log: FilteringBoundLogger,
 ) -> None:
-    parsed_pages = _parse_latest_versions(source, batch, summary, batch_log)
+    parsed_pages = _parse_versions(source, batch, summary, batch_log)
     events_by_source_id = latest_copy_of_each_event(parsed_pages)
     events = [event for event, _ in events_by_source_id.values()]
     planned_slots = [slot for event in events for slot in plan_lineup_slots(event)]
